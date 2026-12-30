@@ -1,0 +1,50 @@
+include:
+  - harness/docker-compose.harness.yml
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: dev
+      POSTGRES_DB: ledger
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./services/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "ledger"]
+      interval: 2s
+      retries: 30
+
+  redpanda:
+    image: redpandadata/redpanda:v24.2.4
+    command: redpanda start --mode dev-container --smp 2 --kafka-addr 0.0.0.0:9092 --advertise-kafka-addr redpanda:9092
+    volumes:
+      - brokerdata:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD", "rpk", "cluster", "health", "--exit-when-healthy"]
+      interval: 3s
+      retries: 30
+
+  topics:
+    image: redpandadata/redpanda:v24.2.4
+    entrypoint: ["rpk", "topic", "create", "events", "-p", "24", "-X", "brokers=redpanda:9092"]
+    depends_on:
+      redpanda: {condition: service_healthy}
+
+  reader:
+    build: ./services
+    command: ["python", "reader/main.py"]
+    environment:
+      DATABASE_URL: postgresql://postgres:dev@postgres/ledger
+      BROKER: redpanda:9092
+    deploy:
+      replicas: 2
+    restart: unless-stopped
+    depends_on:
+      postgres: {condition: service_healthy}
+      topics: {condition: service_completed_successfully}
+      gateway: {condition: service_started}
+
+volumes:
+  pgdata:
+  brokerdata:
